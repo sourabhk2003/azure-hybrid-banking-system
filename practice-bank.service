@@ -1,0 +1,12 @@
+[Unit]
+Description=Practice bank
+
+[Service]
+User=bankadmin
+WorkingDirectory=/home/bankadmin/practice-bank
+ExecStart=/usr/bin/python3 /home/bankadmin/practice-bank/bank.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
