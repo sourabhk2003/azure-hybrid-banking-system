@@ -1,0 +1,12 @@
+[Unit]
+Description=Private Cloud Bank V3
+
+[Service]
+User=bankadmin
+WorkingDirectory=/home/bankadmin/bank-v3
+ExecStart=/usr/bin/python3 /home/bankadmin/bank-v3/bank_app_v3.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

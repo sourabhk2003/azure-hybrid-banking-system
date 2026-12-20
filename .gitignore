@@ -11,3 +11,4 @@ __pycache__/
 *.pub
 bank_lab
 .azure/
+demo_credentials.txt

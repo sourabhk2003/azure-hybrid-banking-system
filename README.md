@@ -1,117 +1,120 @@
-# Azure Hybrid Banking System
+# Azure Hybrid Banking System | V3
 
-A Python gateway on Azure App Service lets a browser read the combined balance of two fictional accounts. The accounts stay in SQLite on a private Ubuntu virtual machine (VM). Only a local command on the VM can move demo funds.
+A fictional bank with a browser interface, a Python gateway on Azure App Service and a SQLite database on an Ubuntu virtual machine (VM). The goal is to let a browser use the bank without exposing an inbound port on the VM.
 
-This is the practice edition from *Building a Hybrid Cloud Banking Application with Microsoft Azure* by Sourabh Kushwah. The Python and service files were reconstructed from the guide's listings. The lab uses Azure App Service and Azure Relay. It does not require Azure Stack Hub.
+**Start with [bank_app_v3.py](bank_app_v3.py).** This is the original V3 application. [v3_gateway.py](v3_gateway.py) is a new companion gateway tested locally. The diagram describes the intended Azure deployment. The live cloud connection has not been verified for this revision.
+
+## What you can try
+
+Sign in as a demo customer to view accounts, simulate deposits and withdrawals, manage beneficiaries, transfer funds, download statements and request loans. The administrator can manage customers, review loans, revoke sessions and inspect audit records.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    B[Browser] -->|HTTPS GET /| G
+    B[Browser] -->|HTTPS| G
     subgraph Azure
-        G[App Service · Python gateway] -->|Hybrid Connection| R[Azure Relay]
+        G[App Service · v3_gateway.py] --> R[Azure Relay]
     end
-    subgraph VM[Private Ubuntu VM]
-        H[Hybrid Connection Manager] -->|GET /total on loopback port 8090| S[Python bank server]
-        S -->|SELECT SUM| D[(SQLite · practice.db)]
-        C[Local transfer command] -->|Debit and credit in one transaction| D
+    subgraph Ubuntu VM
+        M[Hybrid Connection Manager] -->|Loopback port 8090| A[bank_app_v3.py]
+        A --> D[(bank.db)]
+        A --> S[In-memory sessions]
     end
-    H -->|Outbound connection| R
+    M -->|Outbound connection| R
 ```
 
-The manager connects outbound to Relay. A request travels back through that connection to the manager, which resolves `bank-backend.internal` locally. Run the manager on the bank VM for this loopback configuration. No inbound internet port is needed for the bank.
+The manager initiates an outbound connection to Relay. Gateway requests travel back over that connection to the VM. The gateway forwards the login page, JavaScript, form submissions and authenticated API calls to a fixed backend. It preserves the authorization and client headers. Only the backend opens the database.
 
-1. A visitor requests `/`. The gateway always asks the same backend for `/total`. Visitors cannot choose the destination.
-2. The bank sums the balances and returns digits. The gateway accepts a successful response containing one to ten digits and returns `Demo bank total: 1500` on a fresh database.
-3. A transfer changes the two balances but preserves their sum. **Check both rows to verify a transfer.** The public total alone cannot prove it worked.
+## Local quick start
 
-## Run locally
-
-Use Python 3.10 or newer in the repository root. The local demo uses the standard library. On Windows, substitute `python` for `python3`.
+Use Python 3.11 or newer. Local runs need only the standard library. On Windows use `python` in place of `python3`.
 
 ```bash
 git clone https://github.com/sourabhk2003/azure-hybrid-banking-system.git
 cd azure-hybrid-banking-system
 python3 -m unittest -v
-python3 bank.py 25
+python3 bank_app_v3.py
 ```
 
-The tests use an in-memory database and a temporary local port. They check transfers and rejected amounts, rollback, gateway routes, failure responses and a real local HTTP request. No Azure subscription is needed.
+Open [the bank](http://127.0.0.1:8090/). On first startup the app creates `bank.db` and writes randomized logins for customer, recipient and admin to `demo_credentials.txt` next to the script. Open that file privately. Never commit or share it. Reloading the page returns you to sign-in.
 
-On the first command-line transfer the output is `[(1, 975), (2, 525)]`. Each successful run moves funds again. The file `practice.db` persists beside `bank.py`.
+To try the gateway in a second terminal from the same directory, run one of these commands.
 
-| Operation | Account 1 | Account 2 | Total |
-| --- | ---: | ---: | ---: |
-| Initial balances | 1,000 | 500 | 1,500 |
-| Send 25 | 975 | 525 | 1,500 |
-| Attempt to send 1,000 | 975 | 525 | 1,500 |
-
-The last operation raises a ValueError for insufficient funds. The debit checks the available balance. A failed credit rolls back the debit. Amounts must be whole units from 1 to 1,000.
-
-Start the bank in one terminal with `python3 bank.py`. In another terminal, run the gateway locally with a temporary address override so you can skip Azure and hosts-file changes.
-
+**Bash**
 ```bash
-python3 -c "import gateway as g; from http.client import HTTPConnection; g.HTTPConnection = lambda host, port, timeout: HTTPConnection('127.0.0.1', port, timeout=timeout); g.make_server('127.0.0.1', 8080, g.app).serve_forever()"
+BANK_HOST=127.0.0.1 python3 v3_gateway.py
 ```
 
-Open [the gateway](http://127.0.0.1:8080/) and [the health check](http://127.0.0.1:8080/health). Stop the bank with Ctrl+C and refresh both pages. The home page should report 503 while the health check still returns 200. Restart the bank to recover.
+**PowerShell**
+```powershell
+$env:BANK_HOST = "127.0.0.1"
+python v3_gateway.py
+```
 
-## Deploy the hybrid lab
+Visit [the gateway](http://127.0.0.1:8080/) and sign in there. Use fictional data only.
 
-### Ubuntu VM
+| Route on the gateway | What it checks |
+| --- | --- |
+| `GET /gateway-health` | Gateway process only |
+| `GET /health` | Backend connectivity and a database query |
+| `GET /` | V3 sign-in page |
+| `GET /bank-client.js` | Browser client |
+| `/api/*` | V3 requests subject to the backend's session and permission checks |
 
-Copy `bank.py` and `practice-bank.service` to the VM. The sample service assumes a Linux user named `bankadmin` and the directory below. Adjust the unit if your paths differ. Stop any manual copy using port 8090 first.
+Stop the backend with Ctrl+C. The gateway health route should still work while the bank returns 503. Restarting the backend clears in-memory sessions.
+
+## Database and backup
+
+SQLite stores users, accounts, ledger entries, beneficiaries, loans and audit events in six tables. Balances are in paise. A fresh database receives three fictional users and three accounts. The application stores its database next to the running backend script. The gateway has no database.
+
+To export an existing database, run this from the **actual backend directory** on Ubuntu with the SQLite command-line tool installed. Use a fresh backup filename. The read-only option prevents accidentally creating a new source database.
 
 ```bash
-cd /home/bankadmin/practice-bank
-sudo install -m 644 practice-bank.service /etc/systemd/system/
+umask 077
+sqlite3 -readonly bank.db ".backup 'bank-v3-backup.db'"
+sqlite3 -readonly bank-v3-backup.db 'PRAGMA integrity_check;'
+```
+
+Expect `ok`. Keep the backup private. Do not replace an existing database with a blank copy. If an earlier deployment ran the backend on App Service itself, check that deployment's persistent storage and backups separately.
+
+## Azure deployment
+
+1. On Ubuntu, copy `bank_app_v3.py` and `bank-v3.service` to a private writable directory. The unit assumes `/home/bankadmin/bank-v3` and the account `bankadmin`. Adjust both paths if needed. Back up any existing data first. Only one application can listen on port 8090.
+2. From that directory, install the service and verify the backend.
+
+```bash
+sudo install -m 644 bank-v3.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now practice-bank
-curl -i http://127.0.0.1:8090/total
+sudo systemctl enable --now bank-v3
+curl -i http://127.0.0.1:8090/health
 ```
 
-On this VM, configure `bank-backend.internal` to resolve to `127.0.0.1` in `/etc/hosts`. Check for an existing entry before editing. Verify with `getent hosts bank-backend.internal` and `curl -i http://bank-backend.internal:8090/total`.
-
-### Azure gateway
-
-Use a Linux Python web app on a plan that supports Hybrid Connections. Azure resources may incur charges. See [Microsoft's Hybrid Connections guide](https://learn.microsoft.com/azure/app-service/app-service-hybrid-connections) for manager installation and network prerequisites.
-
-1. In App Service networking, add a Hybrid Connection backed by Azure Relay. Set the endpoint hostname to `bank-backend.internal` and port to `8090`.
-2. Install Hybrid Connection Manager on the bank VM and register the same connection. Keep the connection string private. Confirm the connection shows as connected.
-3. Enable HTTPS Only, set `SCM_DO_BUILD_DURING_DEPLOYMENT=true` and use the startup command below. Gunicorn runs the Python gateway function defined in `gateway.py`.
-
-```bash
-gunicorn --bind 0.0.0.0:8000 --workers 1 --threads 4 gateway:app
-```
-
-From the repository root in Bash, sign in with the Azure command-line interface and confirm the subscription. Deploy only the gateway and its dependency file. Replace the two placeholders.
+3. Configure `bank-backend.internal` to resolve to `127.0.0.1` on the VM running the manager. Verify with `curl -i http://bank-backend.internal:8090/health`.
+4. On a Linux Python App Service plan supporting [Hybrid Connections](https://learn.microsoft.com/azure/app-service/app-service-hybrid-connections), configure the endpoint `bank-backend.internal:8090`. Register the same connection in Hybrid Connection Manager on the VM. Keep the connection string private.
+5. Enable HTTPS Only and set `SCM_DO_BUILD_DURING_DEPLOYMENT=true`. Use the startup command `gunicorn --bind 0.0.0.0:8000 --workers 1 --threads 4 v3_gateway:app`. Leave BANK_HOST and BANK_PORT at their defaults for this endpoint.
+6. From the repository root in Bash, deploy only the two gateway files to a dedicated lab web app. Check your subscription and target before deployment. Azure resources may incur charges.
 
 ```bash
 rg="YOUR_RESOURCE_GROUP"
 app="YOUR_WEB_APP"
 az account show --output table
-python3 -m zipfile -c gateway.zip gateway.py requirements.txt
-az webapp deploy -g "$rg" -n "$app" --src-path gateway.zip --type zip
+python3 -m zipfile -c v3-gateway.zip v3_gateway.py requirements.txt
+az webapp deploy -g "$rg" -n "$app" --src-path v3-gateway.zip --type zip
 domain=$(az webapp show -g "$rg" -n "$app" --query defaultHostName -o tsv)
+curl -i "https://$domain/gateway-health"
 curl -i "https://$domain/health"
-curl -i "https://$domain/"
 ```
 
-## Troubleshooting
+If only the first request works, check the VM service, hostname and Relay connection. If both fail, check the startup command and App Service logs. Restrict access to lab participants and remove unused lab resources after testing.
 
-| Observation | What to check |
-| --- | --- |
-| `GET /health` returns 200 | The gateway runs. This check skips the bank. |
-| `GET /` returns 502 | Check the bank's status code and body. An HTML sign-in page or an incorrect bank version will fail validation. |
-| `GET /` returns 503 with “Bank unavailable” | Check the VM service, hostname and Relay connection. The gateway sets a four-second socket timeout. |
-| Both routes fail | Inspect App Service startup logs with `az webapp log tail -g "$rg" -n "$app"`. Check Gunicorn installation and the startup command. |
-| Unknown path or unsupported method | The gateway returns 404 for other GET paths and 405 for non-GET requests. |
+## Test coverage and limitations
 
-For VM logs use `journalctl -u practice-bank -n 50 --no-pager`. A connected Relay alone does not prove that the bank can answer requests.
+`python3 -m unittest -v test_v3` uses temporary data and two local HTTP servers. It checks sign-in, session status, the payments page, statement export, rejection of an invalid transfer request and a simulated backend timeout. It does not exercise the live Relay connection or every administrator workflow.
 
-## Scope and cleanup
+This educational application is for simulated transactions only. The backend uses a single SQLite file and process-local sessions. Adding gateway workers does not remove those limits.
 
-Use fictional balances only. Anyone who can reach the gateway can read the total. The demo has no customer authentication, payment audit trail or duplicate-payment protection. The single VM and SQLite file remain a dependency even if you add gateway workers.
+## Earlier practice exercise
 
-After the lab, stop the local processes, disable the practice service if unused and remove only the dedicated Azure resources you no longer need. Keep databases, keys, deployment archives and connection strings out of Git.
+The original repository files `bank.py`, `gateway.py`, `practice-bank.service` and `test_lab.py` form a separate two-account exercise using `practice.db` and `/total`. Keep those files separate from V3. Use `v3_gateway:app` for the full application.
+
